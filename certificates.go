@@ -74,10 +74,40 @@ func LoadCertificateFromBytes(data []byte, password string) (*Certificate, error
 	if err != nil {
 		return nil, err
 	}
+	return NewCertificate(privateKey, certificate, caChain)
+}
 
-	issuer := &pkix.RDNSequence{}
-	_, err = asn1.Unmarshal(certificate.RawIssuer, issuer)
+// LoadCertificateFromDER creates a new Certificate instance from DER-encoded
+// certificate and private key bytes. Optional CA chain entries must also be
+// DER-encoded certificates.
+func LoadCertificateFromDER(certificateDER []byte, privateKeyDER []byte, caChainDER ...[]byte) (*Certificate, error) {
+	certificate, err := x509.ParseCertificate(certificateDER)
 	if err != nil {
+		return nil, fmt.Errorf("parsing certificate DER: %w", err)
+	}
+	privateKey, err := parsePrivateKeyDER(privateKeyDER)
+	if err != nil {
+		return nil, err
+	}
+	caChain := make([]*x509.Certificate, 0, len(caChainDER))
+	for _, caDER := range caChainDER {
+		ca, err := x509.ParseCertificate(caDER)
+		if err != nil {
+			return nil, fmt.Errorf("parsing CA certificate DER: %w", err)
+		}
+		caChain = append(caChain, ca)
+	}
+	return NewCertificate(privateKey, certificate, caChain)
+}
+
+// NewCertificate creates a Certificate from an already parsed private key,
+// certificate, and optional CA chain.
+func NewCertificate(privateKey any, certificate *x509.Certificate, caChain []*x509.Certificate) (*Certificate, error) {
+	if certificate == nil {
+		return nil, fmt.Errorf("certificate is required")
+	}
+	issuer := &pkix.RDNSequence{}
+	if _, err := asn1.Unmarshal(certificate.RawIssuer, issuer); err != nil {
 		return nil, err
 	}
 
@@ -91,6 +121,22 @@ func LoadCertificateFromBytes(data []byte, password string) (*Certificate, error
 		CaChain:     caChain,
 		issuer:      issuer,
 	}, nil
+}
+
+func parsePrivateKeyDER(privateKeyDER []byte) (crypto.PrivateKey, error) {
+	if len(privateKeyDER) == 0 {
+		return nil, fmt.Errorf("private key DER is required")
+	}
+	if privateKey, err := x509.ParsePKCS8PrivateKey(privateKeyDER); err == nil {
+		return privateKey, nil
+	}
+	if privateKey, err := x509.ParsePKCS1PrivateKey(privateKeyDER); err == nil {
+		return privateKey, nil
+	}
+	if privateKey, err := x509.ParseECPrivateKey(privateKeyDER); err == nil {
+		return privateKey, nil
+	}
+	return nil, fmt.Errorf("private key DER is unsupported")
 }
 
 // Sign hashes the provided data with the requested hash algorithm and signs the

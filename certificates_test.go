@@ -2,7 +2,13 @@ package xmldsig_test
 
 import (
 	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/invopop/xmldsig"
 	"github.com/stretchr/testify/assert"
@@ -93,4 +99,72 @@ func TestECCertificateLoader(t *testing.T) {
 		assert.Empty(t, privateKeyInfo.Modulus)
 		assert.Empty(t, privateKeyInfo.Exponent)
 	})
+}
+
+func TestLoadCertificateFromDER(t *testing.T) {
+	certDER, pkcs1KeyDER, pkcs8KeyDER, _, _ := testDERCertificate(t)
+
+	t.Run("loads PKCS1 private key DER", func(t *testing.T) {
+		certificate, err := xmldsig.LoadCertificateFromDER(certDER, pkcs1KeyDER)
+		require.NoError(t, err)
+
+		signature, err := certificate.Sign("some data to sign", crypto.SHA256)
+		require.NoError(t, err)
+		assert.NotEmpty(t, signature)
+		assert.Equal(t, xmldsig.KeyAlgorithmRSA, certificate.PrivateKeyInfo().Algorithm)
+	})
+
+	t.Run("loads PKCS8 private key DER", func(t *testing.T) {
+		certificate, err := xmldsig.LoadCertificateFromDER(certDER, pkcs8KeyDER, certDER)
+		require.NoError(t, err)
+
+		assert.Len(t, certificate.CaChain, 1)
+		assert.NotEmpty(t, certificate.NakedPEM())
+	})
+
+	t.Run("rejects invalid private key DER", func(t *testing.T) {
+		_, err := xmldsig.LoadCertificateFromDER(certDER, []byte("not der"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "private key DER is unsupported")
+	})
+}
+
+func TestNewCertificate(t *testing.T) {
+	_, _, _, cert, key := testDERCertificate(t)
+
+	certificate, err := xmldsig.NewCertificate(key, cert, nil)
+	require.NoError(t, err)
+
+	signature, err := certificate.Sign("some data to sign", crypto.SHA256)
+	require.NoError(t, err)
+	assert.NotEmpty(t, signature)
+}
+
+func testDERCertificate(t *testing.T) ([]byte, []byte, []byte, *x509.Certificate, *rsa.PrivateKey) {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: "test.der.example",
+		},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	cert, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+
+	pkcs8KeyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+
+	return certDER, x509.MarshalPKCS1PrivateKey(key), pkcs8KeyDER, cert, key
 }
